@@ -32,9 +32,6 @@ jobs:
 
       - name: Build static site
         run: npm run build
-        env:
-          VITE_ANALYSIS_API_URL: ${{ secrets.VITE_ANALYSIS_API_URL }}
-          VITE_GEMINI_MODEL: ${{ vars.VITE_GEMINI_MODEL }}
 
       - name: Configure Pages
         uses: actions/configure-pages@v5

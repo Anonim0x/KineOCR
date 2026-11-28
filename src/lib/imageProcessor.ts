@@ -152,7 +152,10 @@ export function buildInitialLayersFromAnalysis(
     const rect = normalizeBox(block.box2d, imgW, imgH);
     const lines = Math.max(1, block.lineCount || block.text.split("\n").length || 1);
     const lineHeight = 1.18;
-    const estimatedFontSize = Math.max(10, Math.round(rect.height / (lines * 1.12)));
+    const estimatedFontSize =
+      block.fontSize && Number.isFinite(block.fontSize)
+        ? clamp(Math.round(block.fontSize), 8, Math.max(8, rect.height * 1.4))
+        : Math.max(10, Math.round(rect.height / (lines * 1.12)));
 
     return {
       id: block.id || `txt_${index + 1}`,

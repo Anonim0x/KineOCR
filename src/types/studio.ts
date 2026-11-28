@@ -95,6 +95,7 @@ export interface RawAnalysisTextBlock {
   rotation: number;
   letterSpacing: number;
   lineCount: number;
+  fontSize?: number;
 }
 
 export interface RawAnalysisImageObject {
