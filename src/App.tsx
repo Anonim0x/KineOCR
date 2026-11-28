@@ -5,11 +5,13 @@ import {
   Eye,
   EyeOff,
   Image as ImageIcon,
+  KeyRound,
   Layers,
   Loader2,
   Plus,
   RefreshCw,
   Type as TypeIcon,
+  X,
 } from "lucide-react";
 import { ImageFileInput } from "./components/ImageFileInput";
 import { InspectorPanel } from "./components/InspectorPanel";
@@ -21,6 +23,12 @@ import {
   loadSampleImageToSource,
   reconstructContinuousBackground,
 } from "./lib/imageProcessor";
+import {
+  analyzeImageInBrowser,
+  getGeminiModel,
+  getStoredApiKey,
+  setStoredApiKey,
+} from "./lib/geminiBrowser";
 import { buildLayeredSvgString, triggerDownload } from "./lib/svgExporter";
 import type {
   ActiveTool,
@@ -34,29 +42,91 @@ import type {
   ViewMode,
 } from "./types/studio";
 
+// Importados por Vite: funcionan tanto en la raíz como en la subruta de GitHub Pages.
+import botanicalSampleUrl from "./assets/images/sample_botanical_poster_1795835721382.jpg";
+import productSampleUrl from "./assets/images/sample_product_promo_1795835722514.jpg";
+import travelSampleUrl from "./assets/images/sample_travel_card_1795835722332.jpg";
+
 const SAMPLE_IMAGES = [
   {
     id: "botanical",
     title: "Cartel botánico editorial",
     meta: "Tipografía serif · Ilustración acuarela",
-    url: "/src/assets/images/sample_botanical_poster_1795835721382.jpg",
+    url: botanicalSampleUrl,
     filename: "cartel-jardin-botanico.jpg",
   },
   {
     id: "serum",
     title: "Banner de sérum cosmético",
     meta: "Degradado continuo · Producto aislado",
-    url: "/src/assets/images/sample_product_promo_1795835722514.jpg",
+    url: productSampleUrl,
     filename: "banner-serum-botanico.jpg",
   },
   {
     id: "lisboa",
     title: "Postal ilustrada de Lisboa",
     meta: "Titular display · Dos gráficos independientes",
-    url: "/src/assets/images/sample_travel_card_1795835722332.jpg",
+    url: travelSampleUrl,
     filename: "postal-lisboa.jpg",
   },
 ];
+
+/** En Pages no hay backend: solo se llama a /api en desarrollo o si se configura una URL. */
+function getBackendEndpoints(): { analyze: string | null; health: string | null } {
+  const configured = import.meta.env.VITE_ANALYSIS_API_URL?.trim();
+  const analyze = configured || (import.meta.env.DEV ? "/api/analyze-image" : null);
+  const health = analyze ? analyze.replace(/\/analyze-image\/?$/, "/health") : null;
+  return { analyze, health };
+}
+
+/** Análisis de ejemplo cuando no hay backend ni clave de Gemini configurada. */
+function buildDemoAnalysis(width: number, height: number): RawAnalysisResponse {
+  return {
+    backgroundInfo: {
+      style: "textured",
+      primaryHex: "#F7F7F5",
+      secondaryHex: "#EFEFEC",
+      description: "Fondo continuo detectado estáticamente en el navegador.",
+    },
+    textBlocks: [
+      {
+        id: "txt_1",
+        text: "TÍTULO EDITABLE",
+        box2d: [100, 100, 220, 900],
+        fontFamily: "display",
+        fontWeight: "700",
+        fontStyle: "normal",
+        color: "#18181B",
+        align: "center",
+        rotation: 0,
+        letterSpacing: 0,
+        lineCount: 1,
+      },
+      {
+        id: "txt_2",
+        text: "Subtítulo o texto descriptivo extraído en modo estático",
+        box2d: [800, 100, 880, 900],
+        fontFamily: "sans-serif",
+        fontWeight: "400",
+        fontStyle: "normal",
+        color: "#52525B",
+        align: "center",
+        rotation: 0,
+        letterSpacing: 0,
+        lineCount: 1,
+      },
+    ],
+    imageObjects: [
+      {
+        id: "img_1",
+        label: `Objeto gráfico principal (${width}×${height})`,
+        kind: "illustration",
+        box2d: [240, 200, 760, 800],
+        cutoutMode: "alpha-remove-bg",
+      },
+    ],
+  };
+}
 
 export default function App() {
   const [source, setSource] = useState<LoadedImageSource | null>(null);
@@ -81,6 +151,11 @@ export default function App() {
   const [processingStage, setProcessingStage] = useState<string | null>(null);
   const [isRebuildingBg, setIsRebuildingBg] = useState<boolean>(false);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
+  const [apiKey, setApiKey] = useState<string>(() => getStoredApiKey());
+  const [apiKeyDraft, setApiKeyDraft] = useState<string>(() => getStoredApiKey());
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [demoMode, setDemoMode] = useState(false);
+  const [demoReason, setDemoReason] = useState<string>("");
 
   const runBackgroundReconstruction = useCallback(
     (
@@ -124,74 +199,87 @@ export default function App() {
         const canvas = await createCanvasFromDataUrl(loaded.dataUrl);
         sourceCanvasRef.current = canvas;
 
-        setProcessingStage("Detectando textos OCR y gráficos independientes...");
+        const base64Data = loaded.dataUrl.split(",")[1] ?? "";
+        const currentApiKey = apiKey.trim();
+        setDemoMode(false);
+        setDemoReason("");
+
         let analysis: RawAnalysisResponse;
-        try {
-          const base64Data = loaded.dataUrl.split(",")[1] ?? "";
-          const response = await fetch("/api/analyze-image", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              imageBase64: base64Data,
-              mimeType: loaded.mimeType,
-              width: loaded.width,
-              height: loaded.height,
-            }),
-          });
-          const payload = await response.json();
-          if (!response.ok) {
-            throw new Error(payload?.error || "Server offline");
+        if (currentApiKey) {
+          // GitHub Pages: análisis directo con la clave introducida en el navegador.
+          setProcessingStage(`Analizando con Gemini (${getGeminiModel()})...`);
+          analysis = await analyzeImageInBrowser(
+            base64Data,
+            loaded.mimeType,
+            loaded.width,
+            loaded.height,
+            currentApiKey
+          );
+        } else {
+          const { analyze: apiUrl, health: healthUrl } = getBackendEndpoints();
+          if (apiUrl) {
+            // Desarrollo local o backend externo configurado.
+            setProcessingStage("Comprobando backend...");
+            let geminiConfigured = true;
+            if (healthUrl) {
+              try {
+                const healthResponse = await fetch(healthUrl);
+                if (healthResponse.ok) {
+                  const health = await healthResponse.json().catch(() => null) as
+                    | { geminiConfigured?: boolean }
+                    | null;
+                  geminiConfigured = health?.geminiConfigured !== false;
+                }
+              } catch {
+                // Si el health check falla, se intenta el análisis igualmente.
+              }
+            }
+
+            if (!geminiConfigured) {
+              // Local sin .env: demo inmediata, sin 500 en consola.
+              setDemoMode(true);
+              setDemoReason("El servidor local no tiene GEMINI_API_KEY configurada");
+              analysis = buildDemoAnalysis(loaded.width, loaded.height);
+            } else {
+              setProcessingStage("Detectando textos OCR y gráficos independientes...");
+              try {
+                const response = await fetch(apiUrl, {
+                  method: "POST",
+                  headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify({
+                    imageBase64: base64Data,
+                    mimeType: loaded.mimeType,
+                    width: loaded.width,
+                    height: loaded.height,
+                  }),
+                });
+                const payload = await response.json().catch(() => null) as
+                  | (RawAnalysisResponse & { error?: string })
+                  | null;
+                if (!response.ok) {
+                  throw new Error(payload?.error || `El servidor respondió HTTP ${response.status}.`);
+                }
+                if (!payload) {
+                  throw new Error("El servidor no devolvió una respuesta JSON válida.");
+                }
+                analysis = payload;
+              } catch (backendError: unknown) {
+                // Backend caído o error de API: modo demo, pero avisando.
+                const detail =
+                  backendError instanceof Error
+                    ? backendError.message.replace(/\.+$/, "")
+                    : String(backendError).replace(/\.+$/, "");
+                setDemoMode(true);
+                setDemoReason(`Backend no disponible: ${detail}`);
+                analysis = buildDemoAnalysis(loaded.width, loaded.height);
+              }
+            }
+          } else {
+            // Despliegue estático sin clave: demo explícita, nunca OCR fingido.
+            setDemoMode(true);
+            setDemoReason("GitHub Pages no ejecuta el backend Express.");
+            analysis = buildDemoAnalysis(loaded.width, loaded.height);
           }
-          analysis = payload as RawAnalysisResponse;
-        } catch {
-          // Fallback estático para GitHub Pages (hosting estático sin backend Node/Express)
-          const w = loaded.width;
-          const h = loaded.height;
-          analysis = {
-            backgroundInfo: {
-              style: "textured",
-              primaryHex: "#F7F7F5",
-              secondaryHex: "#EFEFEC",
-              description: "Fondo continuo detectado estáticamente en el navegador.",
-            },
-            textBlocks: [
-              {
-                id: "txt_1",
-                text: "TÍTULO EDITABLE",
-                box2d: [100, 100, 220, 900],
-                fontFamily: "display",
-                fontWeight: "700",
-                fontStyle: "normal",
-                color: "#18181B",
-                align: "center",
-                rotation: 0,
-                letterSpacing: 0,
-                lineCount: 1,
-              },
-              {
-                id: "txt_2",
-                text: "Subtítulo o texto descriptivo extraído en modo estático",
-                box2d: [800, 100, 880, 900],
-                fontFamily: "sans-serif",
-                fontWeight: "400",
-                fontStyle: "normal",
-                color: "#52525B",
-                align: "center",
-                rotation: 0,
-                letterSpacing: 0,
-                lineCount: 1,
-              },
-            ],
-            imageObjects: [
-              {
-                id: "img_1",
-                label: "Objeto gráfico principal",
-                kind: "illustration",
-                box2d: [240, 200, 760, 800],
-                cutoutMode: "alpha-remove-bg",
-              },
-            ],
-          };
         }
 
         setBackgroundInfo(analysis.backgroundInfo ?? null);
@@ -223,7 +311,7 @@ export default function App() {
         setProcessingStage(null);
       }
     },
-    [inpaintOptions]
+    [apiKey, inpaintOptions]
   );
 
   const handleLoadSample = async (sample: (typeof SAMPLE_IMAGES)[number]) => {
@@ -547,8 +635,21 @@ export default function App() {
           )}
         </nav>
 
-        {/* Zone 3: Single Primary Action */}
-        <div className="flex items-center shrink-0">
+        {/* Zone 3: Gemini setup + primary action */}
+        <div className="flex items-center shrink-0 gap-2">
+          <button
+            type="button"
+            onClick={() => setSettingsOpen(true)}
+            className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-2 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              apiKey
+                ? "border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100"
+                : "border-zinc-200 bg-white text-zinc-600 hover:bg-zinc-50"
+            }`}
+            title="Configurar clave de Gemini para OCR en GitHub Pages"
+          >
+            <KeyRound className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">{apiKey ? "Gemini activo" : "API key"}</span>
+          </button>
           {source ? (
             <button
               type="button"
@@ -587,6 +688,29 @@ export default function App() {
                 Reintentar análisis
               </button>
             )}
+          </div>
+        </div>
+      )}
+
+      {/* Aviso de modo demostración en despliegue estático */}
+      {demoMode && (
+        <div className="border-b border-amber-200 bg-amber-50 px-6 py-3">
+          <div className="mx-auto flex max-w-6xl items-center justify-between gap-4 text-xs text-amber-900">
+            <div>
+              <p className="font-semibold">Modo demostración: OCR no real.</p>
+              <p className="mt-0.5 text-amber-800">
+                {demoReason
+                  ? `${demoReason}. Configura tu clave de Gemini para analizar imágenes reales.`
+                  : "GitHub Pages no puede ejecutar el backend. Configura tu clave de Gemini para analizar imágenes reales, o despliega el servidor Express."}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setSettingsOpen(true)}
+              className="rounded-md border border-amber-300 bg-white px-3 py-1 font-medium text-amber-800 hover:bg-amber-100 whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              Configurar
+            </button>
           </div>
         </div>
       )}
@@ -1009,6 +1133,94 @@ export default function App() {
             <Loader2 className="h-6 w-6 animate-spin text-blue-600" />
             <p className="text-sm font-semibold text-zinc-900">Procesando imagen</p>
             <p className="text-xs text-zinc-500">{processingStage}</p>
+          </div>
+        </div>
+      )}
+
+      {/* Configuración de API key para el modo estático */}
+      {settingsOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-zinc-950/40 p-4"
+          role="presentation"
+          onClick={() => setSettingsOpen(false)}
+        >
+          <div
+            className="w-full max-w-md rounded-xl border border-zinc-200 bg-white p-5 shadow-xl"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="api-key-title"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-4">
+              <div>
+                <h2 id="api-key-title" className="text-sm font-semibold text-zinc-900">
+                  Clave de Gemini para GitHub Pages
+                </h2>
+                <p className="mt-1 text-xs text-zinc-500">
+                  Modelo: <span className="font-mono">{getGeminiModel()}</span>
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSettingsOpen(false)}
+                className="rounded p-1 text-zinc-400 hover:bg-zinc-100 hover:text-zinc-700 cursor-pointer"
+                aria-label="Cerrar"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <label className="mt-4 block space-y-1.5">
+              <span className="text-xs font-medium text-zinc-700">API key</span>
+              <input
+                type="password"
+                value={apiKeyDraft}
+                onChange={(event) => setApiKeyDraft(event.target.value)}
+                placeholder="AIza..."
+                autoComplete="off"
+                className="w-full rounded-lg border border-zinc-300 px-3 py-2 font-mono text-xs outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
+              />
+            </label>
+
+            <div className="mt-3 rounded-lg border border-amber-200 bg-amber-50 p-3 text-[11px] leading-relaxed text-amber-900">
+              La clave se guarda solo en este navegador (localStorage) y se envía directamente a
+              Google. Es adecuada solo para prototipos: usa una clave restringida por referidor o
+              despliega el backend Express para producción.
+            </div>
+
+            <div className="mt-5 flex items-center justify-between gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setStoredApiKey("");
+                  setApiKey("");
+                  setApiKeyDraft("");
+                }}
+                className="rounded-lg px-3 py-2 text-xs font-medium text-zinc-600 hover:bg-zinc-100 cursor-pointer"
+              >
+                Quitar clave
+              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setSettingsOpen(false)}
+                  className="rounded-lg border border-zinc-200 px-3 py-2 text-xs font-medium text-zinc-700 hover:bg-zinc-50 cursor-pointer"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setStoredApiKey(apiKeyDraft);
+                    setApiKey(apiKeyDraft.trim());
+                    setSettingsOpen(false);
+                  }}
+                  className="rounded-lg bg-blue-600 px-3 py-2 text-xs font-semibold text-white hover:bg-blue-700 cursor-pointer"
+                >
+                  Guardar
+                </button>
+              </div>
+            </div>
           </div>
         </div>
       )}
