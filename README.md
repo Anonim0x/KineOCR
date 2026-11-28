@@ -20,6 +20,8 @@ Convierte imágenes en SVG editable: OCR geométrico, gráficos independientes y
 - Las imágenes de ejemplo se importan con Vite, así que funcionan en raíz y en subrutas.
 - `npm install` / `npm ci` funcionan y hay `package-lock.json`.
 - Hay un workflow que compila y despliega a GitHub Pages.
+- También se commitea `dist/` y la raíz redirige a `./dist/` cuando Pages está en modo
+  **legacy/rama**, así que funciona aunque no cambies el Source a GitHub Actions.
 - En Pages hay tres modos de análisis:
   1. **Sin configuración:** modo demostración explícito (banner ámbar), sin OCR fingido.
   2. **Con API key en el navegador:** botón «API key» en la cabecera; llama a Gemini
@@ -42,9 +44,13 @@ Abre `http://localhost:3000`. El servidor Express sirve la app y el endpoint
 ## Despliegue en GitHub Pages
 
 1. Sube este contenido a la rama `main` (o `master`) de tu repositorio.
-2. En GitHub: **Settings → Pages → Build and deployment → Source: GitHub Actions**.
-3. El workflow `.github/workflows/deploy-pages.yml` publicará `dist/` en cada push.
-4. Abre `https://<usuario>.github.io/<repo>/`.
+2. Abre `https://<usuario>.github.io/<repo>/`.
+3. La raíz redirige automáticamente a `./dist/`, donde está el build commiteado.
+4. Opcionalmente cambia **Settings → Pages → Source: GitHub Actions** para que el workflow
+   `.github/workflows/deploy-pages.yml` publique el build automáticamente.
+
+> Tras cada cambio en el frontend, ejecuta `npm run build` y commitea `dist/` para que el
+> modo legacy siga sirviendo la versión nueva.
 
 > La clave de Gemini **no** debe ponerse en el repositorio ni en el workflow de Pages.
 > Si usas el modo navegador, cada visitante introduce su propia clave.
