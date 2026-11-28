@@ -1,0 +1,6 @@
+{
+  "name": "Trazo Studio",
+  "description": "Convierte imágenes en SVG editables con OCR, extracción independiente de gráficos y reconstrucción continua del fondo.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
