@@ -16,6 +16,8 @@ export interface TextLayer {
   origHeight: number;
   fontFamily: FontCategory;
   fontSize: number;
+  /** Ancho original de la línea; SVG lo ajusta para conservar el tamaño real. */
+  textLength?: number;
   fontWeight: string;
   fontStyle: "normal" | "italic";
   color: string;

@@ -324,7 +324,62 @@ interface Component {
   y2: number;
 }
 
-/** Detecta regiones gráficas comparando cada píxel con un fondo localmente suavizado. */
+/**
+ * Muestrea el perímetro con mediana robusta. Si el fondo es plano, la mediana
+ * representa bien el color base aunque alguna imagen toque el borde; si hay
+ * degradado, la dispersión alta indica que hay que usar desenfoque local.
+ */
+function borderBackground(
+  data: Uint8ClampedArray,
+  w: number,
+  h: number,
+  textBoxes: Rect[],
+  scale: number
+): { color: [number, number, number]; spread: number } {
+  const samples: Array<[number, number, number]> = [];
+  const band = Math.max(1, Math.round(Math.min(w, h) * 0.012));
+  const inText = (x: number, y: number) =>
+    textBoxes.some(
+      (b) =>
+        x >= b.x * scale - 3 &&
+        x <= (b.x + b.width) * scale + 3 &&
+        y >= b.y * scale - 3 &&
+        y <= (b.y + b.height) * scale + 3
+    );
+
+  const step = Math.max(1, Math.round(w / 180));
+  for (let x = 0; x < w; x += step) {
+    for (const y of [band, h - band - 1]) {
+      if (!inText(x, y)) {
+        const i = (y * w + x) * 4;
+        samples.push([data[i], data[i + 1], data[i + 2]]);
+      }
+    }
+  }
+  const stepY = Math.max(1, Math.round(h / 180));
+  for (let y = 0; y < h; y += stepY) {
+    for (const x of [band, w - band - 1]) {
+      if (!inText(x, y)) {
+        const i = (y * w + x) * 4;
+        samples.push([data[i], data[i + 1], data[i + 2]]);
+      }
+    }
+  }
+  if (!samples.length) return { color: [247, 247, 245], spread: 255 };
+
+  const color: [number, number, number] = [
+    median(samples.map((s) => s[0])),
+    median(samples.map((s) => s[1])),
+    median(samples.map((s) => s[2])),
+  ];
+  const distances = samples
+    .map((s) => Math.hypot(s[0] - color[0], s[1] - color[1], s[2] - color[2]))
+    .sort((a, b) => a - b);
+  const spread = distances[Math.floor(distances.length * 0.75)] || 0;
+  return { color, spread };
+}
+
+/** Detecta regiones gráficas: umbral global si el fondo es plano, contraste local si no. */
 function detectGraphicObjects(
   source: HTMLCanvasElement,
   textBoxes: Rect[]
@@ -342,37 +397,52 @@ function detectGraphicObjects(
   const image = ctx.getImageData(0, 0, w, h);
   const data = image.data;
 
-  const radius = clamp(Math.round(Math.min(w, h) * 0.055), 8, 34);
-  const bg = boxBlurRGB(data, w, h, radius);
+  const border = borderBackground(data, w, h, textBoxes, scale);
+  const flatBackground = border.spread < 22;
+  const radius = flatBackground
+    ? 0
+    : clamp(Math.round(Math.min(w, h) * 0.042), 8, 28);
+  const bg = flatBackground ? null : boxBlurRGB(data, w, h, radius);
 
   const lum = new Float32Array(w * h);
   for (let p = 0, i = 0; p < w * h; p++, i += 4) {
     lum[p] = 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
   }
 
+  const colorThreshold = flatBackground
+    ? clamp(18 + border.spread * 0.5, 18, 32)
+    : 19;
+  const edgeThreshold = flatBackground ? 30 : 34;
   const fg = new Uint8Array(w * h);
   for (let y = 0; y < h; y++) {
     for (let x = 0; x < w; x++) {
       const p = y * w + x;
       const i = p * 4;
-      const d = Math.hypot(data[i] - bg[p * 3], data[i + 1] - bg[p * 3 + 1], data[i + 2] - bg[p * 3 + 2]);
+      const d = bg
+        ? Math.hypot(data[i] - bg[p * 3], data[i + 1] - bg[p * 3 + 1], data[i + 2] - bg[p * 3 + 2])
+        : Math.hypot(
+            data[i] - border.color[0],
+            data[i + 1] - border.color[1],
+            data[i + 2] - border.color[2]
+          );
       const lx = x > 0 ? lum[p - 1] : lum[p];
       const rx = x < w - 1 ? lum[p + 1] : lum[p];
       const uy = y > 0 ? lum[p - w] : lum[p];
       const dy = y < h - 1 ? lum[p + w] : lum[p];
       const edge = Math.abs(rx - lx) + Math.abs(dy - uy);
-      if (d > 19 || edge > 34) fg[p] = 1;
+      if (d > colorThreshold || edge > edgeThreshold) fg[p] = 1;
     }
   }
 
-  // Quitar zonas de texto (con margen) para que no se confundan con gráficos.
+  // Quitar zonas de texto (con margen corto) para que no se confundan con gráficos.
   for (const box of textBoxes) {
-    const x1 = clamp(Math.floor(box.x * scale) - 4, 0, w - 1);
-    const y1 = clamp(Math.floor(box.y * scale) - 4, 0, h - 1);
-    const x2 = clamp(Math.ceil((box.x + box.width) * scale) + 4, x1 + 1, w);
-    const y2 = clamp(Math.ceil((box.y + box.height) * scale) + 4, y1 + 1, h);
+    const x1 = clamp(Math.floor(box.x * scale) - 2, 0, w - 1);
+    const y1 = clamp(Math.floor(box.y * scale) - 2, 0, h - 1);
+    const x2 = clamp(Math.ceil((box.x + box.width) * scale) + 2, x1 + 1, w);
+    const y2 = clamp(Math.ceil((box.y + box.height) * scale) + 2, y1 + 1, h);
     for (let y = y1; y < y2; y++) fg.fill(0, y * w + x1, y * w + x2);
   }
+
 
   // Cerrar pequeños huecos y conectar partes del mismo objeto.
   const dilate = (mask: Uint8Array, r: number) => {
@@ -397,22 +467,46 @@ function detectGraphicObjects(
     }
     return cur;
   };
-  const eroded = (() => {
-    const out = new Uint8Array(fg);
-    for (let y = 1; y < h - 1; y++) {
-      for (let x = 1; x < w - 1; x++) {
-        const p = y * w + x;
-        if (fg[p] && !(fg[p - 1] && fg[p + 1] && fg[p - w] && fg[p + w])) out[p] = 0;
+  // Solo quitar manchas diminutas (ruido JPEG). No erosionar: erosionar borraba
+  // trazos finos de iconos y líneas sobre fondos planos.
+  const speckleMin = Math.max(6, Math.round(w * h * 0.00012));
+  const cleaned = new Uint8Array(fg);
+  const seenSpeckle = new Uint8Array(w * h);
+  const speckStack: number[] = [];
+  for (let start = 0; start < fg.length; start++) {
+    if (!fg[start] || seenSpeckle[start]) continue;
+    speckStack.length = 0;
+    speckStack.push(start);
+    seenSpeckle[start] = 1;
+    const points: number[] = [];
+    while (speckStack.length) {
+      const q = speckStack.pop() as number;
+      points.push(q);
+      const x = q % w;
+      const y = (q - x) / w;
+      const ns = [
+        x > 0 ? q - 1 : -1,
+        x < w - 1 ? q + 1 : -1,
+        y > 0 ? q - w : -1,
+        y < h - 1 ? q + w : -1,
+      ];
+      for (const n of ns) {
+        if (n >= 0 && fg[n] && !seenSpeckle[n]) {
+          seenSpeckle[n] = 1;
+          speckStack.push(n);
+        }
       }
     }
-    return out;
-  })();
-  const mask = dilate(dilate(eroded, 2), 3);
+    if (points.length >= speckleMin) {
+      for (const q of points) cleaned[q] = 1;
+    }
+  }
+  const mask = dilate(cleaned, 2);
 
   const visited = new Uint8Array(w * h);
   const stack: number[] = [];
   const comps: Component[] = [];
-  const minArea = Math.max(70, Math.round(w * h * 0.0012));
+  const minArea = Math.max(18, Math.round(w * h * 0.00025));
 
   for (let p = 0; p < mask.length; p++) {
     if (!mask[p] || visited[p]) continue;
@@ -450,7 +544,7 @@ function detectGraphicObjects(
 
     const bw = x2 - x1 + 1;
     const bh = y2 - y1 + 1;
-    if (area >= minArea && bw >= 9 && bh >= 9 && bw * bh < w * h * 0.86) {
+    if (area >= minArea && bw >= 6 && bh >= 6 && bw * bh < w * h * 0.96) {
       comps.push({ area, x1, y1, x2: x2 + 1, y2: y2 + 1 });
     }
   }
@@ -458,8 +552,8 @@ function detectGraphicObjects(
   // Fusionar componentes cercanas (partes de una misma ilustración).
   comps.sort((a, b) => b.area - a.area);
   const merged: Component[] = [];
-  const gap = Math.round(Math.max(6, Math.min(w, h) * 0.016));
-  for (const c of comps.slice(0, 40)) {
+  const gap = Math.round(Math.max(5, Math.min(w, h) * 0.012));
+  for (const c of comps.slice(0, 60)) {
     const match = merged.find(
       (m) =>
         c.x1 <= m.x2 + gap &&
@@ -478,31 +572,34 @@ function detectGraphicObjects(
     }
   }
 
-  const pad = Math.round(5 / scale);
+  // Margen suficiente para que el muestreo del borde en extractIndependentImage
+  // caiga sobre el fondo y no sobre el propio objeto (fondos planos).
+  const pad = clamp(Math.round(Math.min(source.width, source.height) * 0.012), 6, 18);
   const objects = merged
     .sort((a, b) => b.area - a.area)
     .map((c) => {
       const box: Rect = {
         x: clamp(c.x1 / scale - pad, 0, source.width - 1),
         y: clamp(c.y1 / scale - pad, 0, source.height - 1),
-        width: clamp((c.x2 - c.x1) / scale + pad * 2, 8, source.width),
-        height: clamp((c.y2 - c.y1) / scale + pad * 2, 8, source.height),
+        width: clamp((c.x2 - c.x1) / scale + pad * 2, 12, source.width),
+        height: clamp((c.y2 - c.y1) / scale + pad * 2, 12, source.height),
       };
       const rel = (box.width * box.height) / (source.width * source.height);
-      if (rel < 0.01 || box.width < 24 || box.height < 24) return null;
+      if (rel < 0.003 || box.width < 14 || box.height < 14) return null;
 
-      // Descartar restos de letras que hayan sobrevivido al enmascarado del texto.
+      // Solo descartar si la caja es prácticamente un resto de letra. Un gráfico
+      // puede tener texto encima y aun así debe extraerse.
       const overlapsText = textBoxes.some((t) => {
         const ix = Math.max(0, Math.min(box.x + box.width, t.x + t.width) - Math.max(box.x, t.x));
         const iy = Math.max(0, Math.min(box.y + box.height, t.y + t.height) - Math.max(box.y, t.y));
-        return (ix * iy) / (box.width * box.height) > 0.3;
+        return (ix * iy) / (box.width * box.height) > 0.7;
       });
       if (overlapsText) return null;
 
       return { box, rel };
     })
     .filter((v): v is { box: Rect; rel: number } => v !== null)
-    .slice(0, 6);
+    .slice(0, 8);
 
   return objects.map(({ box, rel }, index) => ({
     id: `img_${index + 1}`,

@@ -111,6 +111,12 @@ function clamp(v: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, v));
 }
 
+function median(values: number[]): number {
+  if (!values.length) return 0;
+  const sorted = [...values].sort((a, b) => a - b);
+  return sorted[Math.floor(sorted.length / 2)];
+}
+
 function normalizeBox(
   box2d: [number, number, number, number],
   imgW: number,
@@ -152,27 +158,53 @@ export function buildInitialLayersFromAnalysis(
     const rect = normalizeBox(block.box2d, imgW, imgH);
     const lines = Math.max(1, block.lineCount || block.text.split("\n").length || 1);
     const lineHeight = 1.18;
-    const estimatedFontSize =
+    const fontFamily = normalizeFontFamily(block.fontFamily || "sans-serif");
+    const fontWeight = ["400", "500", "600", "700", "800"].includes(block.fontWeight)
+      ? block.fontWeight
+      : "600";
+    const glyphHeight =
       block.fontSize && Number.isFinite(block.fontSize)
-        ? clamp(Math.round(block.fontSize), 8, Math.max(8, rect.height * 1.4))
-        : Math.max(10, Math.round(rect.height / (lines * 1.12)));
+        ? Math.max(8, Math.round(block.fontSize))
+        : Math.max(8, Math.round(rect.height / lines));
+
+    // La altura de tinta de las caps es ≈ 0.75 em y la del texto mixto ≈ 1.05 em
+    // respecto al alto de la caja OCR. Dividir por ese factor recupera el tamaño.
+    const compact = block.text.replace(/\s/g, "");
+    const allCaps = compact === compact.toUpperCase() && /[A-ZÁÉÍÓÚÜÑ]/.test(compact);
+    const heightRatio = allCaps ? 0.75 : 1.14;
+    const inkRatio = allCaps ? 0.71 : 0.77;
+    const estimatedFontSize = clamp(
+      glyphHeight / heightRatio,
+      8,
+      Math.max(8, rect.height * 2.2)
+    );
+
+    // El renderer coloca la línea base en y + 0.88*fontSize; compensar para que
+    // el glifo empiece en la misma posición que en la imagen original.
+    const displayY = clamp(
+      rect.y + (inkRatio - 0.88) * estimatedFontSize,
+      0,
+      Math.max(0, imgH - 1)
+    );
 
     return {
       id: block.id || `txt_${index + 1}`,
       text: block.text,
       x: rect.x,
-      y: rect.y,
+      y: displayY,
       width: rect.width,
       height: rect.height,
       origX: rect.x,
       origY: rect.y,
       origWidth: rect.width,
       origHeight: rect.height,
-      fontFamily: normalizeFontFamily(block.fontFamily || "sans-serif"),
-      fontSize: estimatedFontSize,
-      fontWeight: ["400", "500", "600", "700", "800"].includes(block.fontWeight)
-        ? block.fontWeight
-        : "600",
+      fontFamily,
+      fontSize: Math.round(estimatedFontSize),
+      // Forzar el ancho original evita que la fuente sustituta ensanche o
+      // estreche el texto. Solo en líneas simples; en multilínea se usaría la
+      // misma longitud para todas y distorsionaría las cortas.
+      textLength: block.text.includes("\n") ? undefined : Math.max(8, rect.width),
+      fontWeight,
       fontStyle: block.fontStyle === "italic" ? "italic" : "normal",
       color: /^#[0-9a-fA-F]{6}$/.test(block.color) ? block.color : "#18181B",
       align: normalizeAlign(block.align),
@@ -310,6 +342,27 @@ export function extractIndependentImage(
     rightCol[y * 3 + 2] = rb / sampleBand;
   }
 
+  // Fondo plano: usar una mediana robusta de TODO el perímetro. La bilineal
+  // falla cuando el objeto toca uno de los bordes del recorte.
+  const borderSamples: Array<[number, number, number]> = [];
+  for (let x = 0; x < sw; x++) {
+    borderSamples.push([topRow[x * 3], topRow[x * 3 + 1], topRow[x * 3 + 2]]);
+    borderSamples.push([bottomRow[x * 3], bottomRow[x * 3 + 1], bottomRow[x * 3 + 2]]);
+  }
+  for (let y = 0; y < sh; y++) {
+    borderSamples.push([leftCol[y * 3], leftCol[y * 3 + 1], leftCol[y * 3 + 2]]);
+    borderSamples.push([rightCol[y * 3], rightCol[y * 3 + 1], rightCol[y * 3 + 2]]);
+  }
+  const flatBg: [number, number, number] = [
+    median(borderSamples.map((s) => s[0])),
+    median(borderSamples.map((s) => s[1])),
+    median(borderSamples.map((s) => s[2])),
+  ];
+  const borderSpread = median(
+    borderSamples.map((s) => Math.hypot(s[0] - flatBg[0], s[1] - flatBg[1], s[2] - flatBg[2]))
+  );
+  const useFlatBg = borderSpread < 22;
+
   // Estimate bilinear perimeter background RGB at any (x, y)
   const getBgDist = (x: number, y: number): number => {
     const idx = (y * sw + x) * 4;
@@ -326,24 +379,27 @@ export function extractIndependentImage(
     const wR = 1 / (1 - u + 0.05);
     const wSum = wT + wB + wL + wR;
 
-    const bgR =
-      (topRow[x * 3] * wT +
-        bottomRow[x * 3] * wB +
-        leftCol[y * 3] * wL +
-        rightCol[y * 3] * wR) /
-      wSum;
-    const bgG =
-      (topRow[x * 3 + 1] * wT +
-        bottomRow[x * 3 + 1] * wB +
-        leftCol[y * 3 + 1] * wL +
-        rightCol[y * 3 + 1] * wR) /
-      wSum;
-    const bgB =
-      (topRow[x * 3 + 2] * wT +
-        bottomRow[x * 3 + 2] * wB +
-        leftCol[y * 3 + 2] * wL +
-        rightCol[y * 3 + 2] * wR) /
-      wSum;
+    const bgR = useFlatBg
+      ? flatBg[0]
+      : (topRow[x * 3] * wT +
+          bottomRow[x * 3] * wB +
+          leftCol[y * 3] * wL +
+          rightCol[y * 3] * wR) /
+        wSum;
+    const bgG = useFlatBg
+      ? flatBg[1]
+      : (topRow[x * 3 + 1] * wT +
+          bottomRow[x * 3 + 1] * wB +
+          leftCol[y * 3 + 1] * wL +
+          rightCol[y * 3 + 1] * wR) /
+        wSum;
+    const bgB = useFlatBg
+      ? flatBg[2]
+      : (topRow[x * 3 + 2] * wT +
+          bottomRow[x * 3 + 2] * wB +
+          leftCol[y * 3 + 2] * wL +
+          rightCol[y * 3 + 2] * wR) /
+        wSum;
 
     return Math.hypot(r - bgR, g - bgG, b - bgB);
   };
@@ -411,6 +467,21 @@ export function extractIndependentImage(
           data[idx + 3] = smoothA;
         }
       }
+    }
+  }
+
+  // Si todo el recorte es del mismo color (el objeto ocupa el recorte completo),
+  // no hay fondo que quitar: conservar la imagen completa.
+  if (useFlatBg) {
+    const ci = (Math.floor(sh / 2) * sw + Math.floor(sw / 2)) * 4;
+    const centerDist = Math.hypot(
+      data[ci] - flatBg[0],
+      data[ci + 1] - flatBg[1],
+      data[ci + 2] - flatBg[2]
+    );
+    if (centerDist < hardBgThreshold) {
+      alphaMask.fill(255);
+      for (let i = 3; i < data.length; i += 4) data[i] = 255;
     }
   }
 
@@ -562,13 +633,18 @@ export function reconstructContinuousBackground(
 
         const dEst = Math.hypot(r - estR, g - estG, b - estB);
         const dText = Math.hypot(r - tr, g - tg, b - tb);
-        if (dEst > diffThreshold || (contrastSpan > 35 && dText < contrastSpan * 0.45)) {
+        // Solo enmascarar píxeles que se parezcan a la tinta del texto. Sin esta
+        // condición, cualquier imagen (o textura) dentro de la caja del OCR se
+        // consideraba texto y quedaba difuminada al reconstruir el fondo.
+        const looksLikeInk =
+          contrastSpan < 24 || dText < Math.max(diffThreshold, contrastSpan * 0.6);
+        if (dEst > diffThreshold && looksLikeInk) {
           localMask[(y - y1) * bw + (x - x1)] = 1;
         }
       }
     }
 
-    const dilatedLocal = dilateMask(localMask, bw, bh, 3 + options.maskDilation);
+    const dilatedLocal = dilateMask(localMask, bw, bh, 1 + options.maskDilation);
     for (let y = y1; y < y2; y++) {
       for (let x = x1; x < x2; x++) {
         if (dilatedLocal[(y - y1) * bw + (x - x1)]) {

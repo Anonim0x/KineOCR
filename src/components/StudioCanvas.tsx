@@ -505,6 +505,7 @@ export const StudioCanvas: React.FC<StudioCanvasProps> = ({
                             fontStyle={t.fontStyle}
                             textAnchor={textAnchor}
                             letterSpacing={t.letterSpacing}
+                            lengthAdjust="spacingAndGlyphs"
                             transform={t.rotation !== 0 ? `rotate(${t.rotation} ${cx} ${cy})` : undefined}
                             className={activeTool === "select" ? "cursor-move" : ""}
                             onDoubleClick={(e) => {
@@ -535,6 +536,8 @@ export const StudioCanvas: React.FC<StudioCanvasProps> = ({
                                 key={idx}
                                 x={anchorX}
                                 dy={idx === 0 ? 0 : lineStep}
+                                textLength={t.textLength}
+                                lengthAdjust="spacingAndGlyphs"
                               >
                                 {line || " "}
                               </tspan>
@@ -688,9 +691,16 @@ export const StudioCanvas: React.FC<StudioCanvasProps> = ({
                       fontStyle={t.fontStyle}
                       textAnchor={getTextAnchorAttr(t.align)}
                       letterSpacing={t.letterSpacing}
+                      lengthAdjust="spacingAndGlyphs"
                     >
                       {t.text.split("\n").map((line, idx) => (
-                        <tspan key={idx} x={anchorX} dy={idx === 0 ? 0 : lineStep}>
+                        <tspan
+                          key={idx}
+                          x={anchorX}
+                          dy={idx === 0 ? 0 : lineStep}
+                          textLength={t.textLength}
+                          lengthAdjust="spacingAndGlyphs"
+                        >
                           {line || " "}
                         </tspan>
                       ))}

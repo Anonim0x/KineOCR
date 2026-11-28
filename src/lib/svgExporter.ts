@@ -96,6 +96,10 @@ export function buildLayeredSvgString(params: {
       const cy = Math.round((t.y + t.height / 2) * 10) / 10;
       const transformAttr = t.rotation !== 0 ? ` transform="rotate(${t.rotation} ${cx} ${cy})"` : "";
       const letterSpacingAttr = t.letterSpacing !== 0 ? ` letter-spacing="${t.letterSpacing}"` : "";
+      const textLengthAttr =
+        t.textLength && t.textLength > 0
+          ? ` textLength="${Math.round(t.textLength * 10) / 10}" lengthAdjust="spacingAndGlyphs"`
+          : "";
 
       const splitLines = t.text.split("\n");
       const lineStep = Math.round(t.fontSize * t.lineHeight * 10) / 10;
@@ -105,9 +109,13 @@ export function buildLayeredSvgString(params: {
       );
       splitLines.forEach((lineText, idx) => {
         if (idx === 0) {
-          lines.push(`      <tspan x="${anchorX}">${escapeXml(lineText)}</tspan>`);
+          lines.push(
+            `      <tspan x="${anchorX}"${textLengthAttr}>${escapeXml(lineText)}</tspan>`
+          );
         } else {
-          lines.push(`      <tspan x="${anchorX}" dy="${lineStep}">${escapeXml(lineText)}</tspan>`);
+          lines.push(
+            `      <tspan x="${anchorX}" dy="${lineStep}"${textLengthAttr}>${escapeXml(lineText)}</tspan>`
+          );
         }
       });
       lines.push(`    </text>`);

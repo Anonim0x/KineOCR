@@ -205,7 +205,13 @@ export default function App() {
 
   const handleUpdateTextLayer = (id: string, patch: Partial<TextLayer>) => {
     setTextLayers((prev) => {
-      const next = prev.map((t) => (t.id === id ? { ...t, ...patch } : t));
+      const next = prev.map((t) =>
+        t.id === id
+          ? patch.text !== undefined
+            ? { ...t, ...patch, textLength: undefined }
+            : { ...t, ...patch }
+          : t
+      );
       if (
         patch.removeFromBackground !== undefined ||
         patch.maskMode !== undefined
